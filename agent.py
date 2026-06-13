@@ -1,18 +1,21 @@
 class Agent:
-    def __init__(self, agent_id, start_loc, capacity):
+    def __init__(self, agent_id, start_loc, capacity, collision_avoidance=False):
         self.id = agent_id
         self.location = start_loc
         self.capacity = capacity
+        self.collision_avoidance = collision_avoidance
         self.current_load = 0
+        
+        self.assigned_tasks = []
+        self.waypoints = []
         self.active_deliveries = []
+        
+        # Metrics
         self.distance_traveled = 0
         self.tasks_completed = 0
         
-        # Tasks currently assigned to the agent (T_i in literature)
-        self.assigned_tasks = []
-        
-        # Unvisited task endpoints the agent must navigate to (V_i in literature)
-        self.waypoints = []
+        # For True MAPF (Space-Time A*)
+        self.planned_path = []
 
     def can_pickup(self):
         """Checks if the agent has room, accounting for tasks it is already on route to get."""
@@ -20,46 +23,80 @@ class Agent:
         return future_load < self.capacity
 
     def assign_task(self, task):
-        """Assigns a task and adds its pickup location to the waypoint list."""
         self.assigned_tasks.append(task)
         self.waypoints.append(task.pickup)
-        
-    def __repr__(self):
-        return f"Agent-{self.id} (Loc: {self.location}, Load: {self.current_load}/{self.capacity})"
-    
-    def step(self, router):
-        """Executes one timestep of movement or action for the agent."""
-        if not self.waypoints:
-            return  # Idle, nothing to do
 
-        # Target Selection: Always select the CLOSEST waypoint as the next target
+    def step(self, router, current_time):
+        """Executes movement by branching between Ghost Protocol and True MAPF."""
+
+        max_time_horizon = router.env.rows + router.env.cols + 20
+        if not self.waypoints:
+            if self.collision_avoidance:
+                for i in range(1, max_time_horizon):
+                    router.reservations[(self.location, current_time + i)] = self.id
+            return
+
         target = min(self.waypoints, key=lambda wp: router.distance(self.location, wp))
 
         # 1. Check if we have arrived at our target
         if self.location == target:
-            self.waypoints.remove(target)  # Target reached, remove it
+            self.waypoints.remove(target)
+            self.planned_path = [] # Clear any leftover path
             
-            # Are we picking up an item?
+            # If using collisions, reserve the spot while loading/unloading
+            if self.collision_avoidance:
+                router.reservations[(self.location, current_time)] = self.id
+                router.reservations[(self.location, current_time + 1)] = self.id
+            
             for task in list(self.assigned_tasks):
                 if task.pickup == target:
                     self.assigned_tasks.remove(task)
                     self.active_deliveries.append(task)
-                    self.waypoints.append(task.delivery) # Now we must deliver it
+                    self.waypoints.append(task.delivery)
                     self.current_load += 1
-                    print(f"[ACTION] Agent-{self.id} PICKED UP item at {target}. Load: {self.current_load}/{self.capacity}")
-                    return  # Action takes 1 timestep
+                    self.tasks_completed += 1
+                    return
                     
-            # Are we delivering an item?
             for task in list(self.active_deliveries):
                 if task.delivery == target:
                     self.active_deliveries.remove(task)
                     self.current_load -= 1
-                    self.tasks_completed += 1  # TRACK COMPLETIONS
-                    print(f"[ACTION] Agent-{self.id} DELIVERED item at {target}. Load: {self.current_load}/{self.capacity}")
-                    return  # Action takes 1 timestep
+                    self.tasks_completed += 1
+                    return
 
-        # 2. If not at target, move one step towards it
-        path = router.a_star_search(self.location, target)
-        if path:
-            self.location = path[0]  # Move to the first node in the calculated path
-            self.distance_traveled += 1
+        # 2. Movement Logic Branching
+        if self.collision_avoidance:
+            # TRUE MAPF: Space-Time A* with path reservations
+            if not self.planned_path:
+                new_path = router.space_time_a_star(self.location, target, current_time, self.id)
+                if new_path:
+                    self.planned_path = new_path
+                    for t_offset, loc in enumerate(self.planned_path):
+                        router.reservations[(loc, current_time + t_offset + 1)] = self.id
+                    
+                    arrival_time = current_time + len(self.planned_path)
+                    router.reservations[(self.planned_path[-1], arrival_time)] = self.id
+                    router.reservations[(self.planned_path[-1], arrival_time + 1)] = self.id
+                else:
+                    # Path blocked, wait in place
+                    router.reservations[(self.location, current_time + 1)] = self.id
+                    return
+                    
+            if self.planned_path:
+                next_loc = self.planned_path[0]
+                # Mid-route recalculation: Verify the next step wasn't stolen by an idle agent
+                if router.is_reserved(next_loc, current_time, self.location, self.id):
+                    self.planned_path = []  # Path invalidated mid-route
+                    router.reservations[(self.location, current_time)] = self.id
+                    router.reservations[(self.location, current_time + 1)] = self.id  # Halt and reserve current spot
+                    return
+                    
+                self.location = self.planned_path.pop(0)
+                self.distance_traveled += 1
+                
+        else:
+            # GHOST PROTOCOL: Standard A*, no reservations
+            path = router.a_star_search(self.location, target)
+            if path:
+                self.location = path[0]
+                self.distance_traveled += 1

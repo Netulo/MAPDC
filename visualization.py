@@ -34,6 +34,19 @@ class Visualizer:
         self.ax.set_yticks(np.arange(-0.5, self.env.rows, 1), minor=True)
         self.ax.grid(which="minor", color="black", linestyle='-', linewidth=0.5, alpha=0.3)
         self.ax.tick_params(which="minor", bottom=False, left=False)
+
+
+
+        # Debugging Controls
+        self.paused = False
+        self.step_requested = False
+        
+        # Connect the keyboard event listener
+        self.fig.canvas.mpl_connect('key_press_event', self._on_key_press)
+        
+        print("\n[VISUALIZER CONTROLS]")
+        print(" - Press 'Spacebar' to Pause/Resume")
+        print(" - Press 'Right Arrow' to step forward 1 frame while paused")
         
         self.intent_lines = []
 
@@ -69,6 +82,24 @@ class Visualizer:
         self.fig.canvas.draw()
         self.fig.canvas.flush_events()
         
-        # SLOW DOWN the animation so you can watch their decision making
-        import matplotlib.pyplot as plt
-        plt.pause(0.1)
+        # Interactive Pause Loop
+        if self.paused:
+            # Keep the GUI responsive while blocking the main script
+            while self.paused and not self.step_requested:
+                plt.pause(0.05)
+            
+            # If we broke out because of a step request, reset the flag and advance 1 frame
+            self.step_requested = False
+        else:
+            plt.pause(0.05)
+
+
+    def _on_key_press(self, event):
+        """Handles keyboard input for debugging."""
+        if event.key == ' ':  # Spacebar
+            self.paused = not self.paused
+            state = "PAUSED" if self.paused else "RESUMED"
+            print(f"\n[DEBUG] Simulation {state}.")
+        elif event.key == 'right':  # Right Arrow
+            if self.paused:
+                self.step_requested = True

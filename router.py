@@ -3,6 +3,7 @@ import heapq
 class Router:
     def __init__(self, env):
         self.env = env
+        self.reservations = {}
 
     def heuristic(self, a, b):
         """Manhattan distance heuristic for A* and fast proximity checks."""
@@ -225,3 +226,70 @@ class Router:
                 assignments_made += 1
                 
         return assignments_made
+    
+
+    def is_reserved(self, nxt_loc, nxt_time, current_loc, agent_id):
+        """Checks for Vertex and Edge (Swapping) collisions at a specific future timestep."""
+        # 1. Vertex Collision: Is someone else already planning to be there?
+        if self.reservations.get((nxt_loc, nxt_time)) not in (None, agent_id):
+            return True
+            
+        # 2. Edge Collision (Swap): Is an agent moving from 'nxt_loc' to 'current_loc' right now?
+        occupant_at_target_now = self.reservations.get((nxt_loc, nxt_time - 1))
+        if occupant_at_target_now is not None and occupant_at_target_now != agent_id:
+            occupant_at_target_next = self.reservations.get((current_loc, nxt_time))
+            if occupant_at_target_now == occupant_at_target_next:
+                return True
+                
+        return False
+
+    def space_time_a_star(self, start_loc, goal_loc, start_time, agent_id):
+        """A* that searches through X, Y, and Time, allowing for 'Wait' actions."""
+        if start_loc == goal_loc:
+            return []
+
+        # Frontier stores: (priority, current_loc, current_time)
+        frontier = []
+        import heapq
+        heapq.heappush(frontier, (0, start_loc, start_time))
+        
+        # Track where we came from, including time: (loc, time) -> (prev_loc, prev_time)
+        came_from = {(start_loc, start_time): None}
+        cost_so_far = {(start_loc, start_time): 0}
+        
+        max_time_depth = start_time + 100  # Prevent infinite loops if completely boxed in
+
+        while frontier:
+            _, current, t = heapq.heappop(frontier)
+            
+            if current == goal_loc:
+                # Reconstruct path forwards
+                path = []
+                curr_state = (current, t)
+                while came_from[curr_state] is not None:
+                    path.append(curr_state[0])
+                    curr_state = came_from[curr_state]
+                path.pop()  # Remove start_loc to prevent a 1-timestep synchronization delay
+                path.reverse()
+                return path
+                
+            if t >= max_time_depth:
+                continue
+
+            # In Space-Time A*, an agent can choose to WAIT in its current cell
+            neighbors = [(current[0], current[1])] + [
+                (current[0] + dx, current[1] + dy) 
+                for dx, dy in [(-1, 0), (1, 0), (0, -1), (0, 1)]
+            ]
+            
+            nxt_time = t + 1
+            for nxt in neighbors:
+                if self.env.is_navigable(nxt[0], nxt[1]) and not self.is_reserved(nxt, nxt_time, current, agent_id):
+                    new_cost = cost_so_far[(current, t)] + 1
+                    if (nxt, nxt_time) not in cost_so_far or new_cost < cost_so_far[(nxt, nxt_time)]:
+                        cost_so_far[(nxt, nxt_time)] = new_cost
+                        priority = new_cost + self.distance(goal_loc, nxt)
+                        heapq.heappush(frontier, (priority, nxt, nxt_time))
+                        came_from[(nxt, nxt_time)] = (current, t)
+
+        return []  # No valid path found without collisions
