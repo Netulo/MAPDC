@@ -35,6 +35,141 @@ class Router:
                 
         return assignments_made
 
+    def assign_tasks_ht2a(self, agents, unassigned_tasks, current_time):
+        """
+        Hausdorff Distance-Based Method (H_{T2A}): Section 3.3 of ICAART.
+        Selects the task with the minimum directed Hausdorff distance from Task (T) to Agent (A).
+        """
+        assignments_made = 0
+        for agent in agents:
+            if not agent.can_pickup() or not unassigned_tasks:
+                continue
+
+            # Build Agent set A: current loc, unvisited waypoints, and pending deliveries
+            A = [agent.location] + agent.waypoints + [t.delivery for t in agent.active_deliveries]
+            
+            best_task = None
+            min_score = float('inf')
+
+            for task in unassigned_tasks:
+                # Task set T: pickup and delivery locations
+                T = [task.pickup, task.delivery]
+                
+                # Calculate H_{T2A} = max_{b in T} min_{a in A} spd(b, a)
+                max_dist = -1
+                for b in T:
+                    min_a_dist = min(self.distance(b, a) for a in A)
+                    if min_a_dist > max_dist:
+                        max_dist = min_a_dist
+                        
+                # We want to assign the task with the minimum Hausdorff Distance score
+                if max_dist < min_score:
+                    min_score = max_dist
+                    best_task = task
+                    
+            if best_task:
+                agent.assign_task(best_task)
+                unassigned_tasks.remove(best_task)
+                assignments_made += 1
+                
+        return assignments_made
+
+    def simulate_route_cost(self, start_loc, waypoints):
+        """
+        Simulates the TPMC routing logic (visiting the nearest waypoint iteratively)
+        to estimate the total travel cost of a given set of waypoints.
+        """
+        current_loc = start_loc
+        unvisited = list(waypoints)
+        total_cost = 0
+        
+        while unvisited:
+            next_wp = min(unvisited, key=lambda wp: self.distance(current_loc, wp))
+            total_cost += self.distance(current_loc, next_wp)
+            current_loc = next_wp
+            unvisited.remove(next_wp)
+            
+        return total_cost
+
+    def assign_tasks_cb(self, agents, unassigned_tasks, current_time):
+        """
+        Cost-Based Estimation (CB) Method: Section 3.4 of ICAART.
+        Selects the task that minimizes the agent's total estimated route cost.
+        """
+        assignments_made = 0
+        for agent in agents:
+            if not agent.can_pickup() or not unassigned_tasks:
+                continue
+
+            # The agent's baseline required visits: current unvisited waypoints + pending deliveries
+            base_waypoints = agent.waypoints + [t.delivery for t in agent.active_deliveries]
+            
+            best_task = None
+            min_cost = float('inf')
+
+            for task in unassigned_tasks:
+                # Add the candidate task's endpoints to the agent's workload
+                hypothetical_waypoints = base_waypoints + [task.pickup, task.delivery]
+                
+                # Estimate the cost of this new combined route
+                cost = self.simulate_route_cost(agent.location, hypothetical_waypoints)
+                
+                if cost < min_cost:
+                    min_cost = cost
+                    best_task = task
+                    
+            if best_task:
+                agent.assign_task(best_task)
+                unassigned_tasks.remove(best_task)
+                assignments_made += 1
+                
+        return assignments_made
+
+    def assign_tasks_cpd(self, agents, unassigned_tasks, current_time):
+        """
+        Closeness Centrality-Based Method (C_{pd}): Section 3.2 of ICAART.
+        Selects the task with the maximum closeness centrality score.
+        """
+        assignments_made = 0
+        for agent in agents:
+            if not agent.can_pickup() or not unassigned_tasks:
+                continue
+
+            # Base nodes: current loc, unvisited waypoints, and pending deliveries
+            base_nodes = [agent.location] + agent.waypoints + [t.delivery for t in agent.active_deliveries]
+            
+            best_task = None
+            max_score = -float('inf')
+
+            for task in unassigned_tasks:
+                p = task.pickup
+                d = task.delivery
+                
+                # V_T: The full set of nodes if this task is assigned
+                V_T = base_nodes + [p, d]
+                
+                # Calculate C_p (Centrality of the pickup location)
+                sum_dist_p = sum(self.distance(p, x) for x in V_T if x != p)
+                C_p = 1.0 / sum_dist_p if sum_dist_p > 0 else 0
+                
+                # Calculate C_d (Centrality of the delivery location)
+                sum_dist_d = sum(self.distance(d, x) for x in V_T if x != d)
+                C_d = 1.0 / sum_dist_d if sum_dist_d > 0 else 0
+                
+                C_pd = C_p + C_d
+                
+                # We want to MAXIMIZE the centrality score
+                if C_pd > max_score:
+                    max_score = C_pd
+                    best_task = task
+                    
+            if best_task:
+                agent.assign_task(best_task)
+                unassigned_tasks.remove(best_task)
+                assignments_made += 1
+                
+        return assignments_made
+
     def is_reserved(self, nxt_loc, nxt_time, current_loc, agent_id):
         """Strict MAPF collision detection based on the Token Passing table."""
         # 1. Vertex Collision: Is another agent occupying this tile at the target time?

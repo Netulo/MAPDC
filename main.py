@@ -32,7 +32,7 @@ def run_phase_2_test():
         task_manager.generate_tasks_for_timestep(timestep)
         
         # 1. Baseline Task Assignment (Equation 1 from paper)
-        router.assign_tasks_nearest_pickup(agents, task_manager.unassigned_tasks, timestep)
+        router.assign_tasks_ht2a(agents, task_manager.unassigned_tasks, timestep)
         
         # 2. Agent Execution Step
         for agent in agents:
