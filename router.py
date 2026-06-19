@@ -234,8 +234,10 @@ class Router:
         came_from = {(start_loc, start_time): None}
         cost_so_far = {(start_loc, start_time): 0}
         
-        # Maximum horizon to prevent infinite loops if completely surrounded
-        max_time_depth = start_time + 100 
+        # DYNAMIC DEPTH LIMIT: Search exact distance + 40 steps for queuing.
+        # Prevents A* from exploding into 1,000,000+ states when a corridor is blocked!
+        base_dist = self.distance(start_loc, goal_loc)
+        max_time_depth = start_time + base_dist + 40 
 
         while frontier:
             _, current, t = heapq.heappop(frontier)

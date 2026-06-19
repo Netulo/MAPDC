@@ -33,7 +33,7 @@ class TaskManager:
             self.unassigned_tasks.append(task)
             self.generated_tasks_count += 1
             
-        if new_tasks and timestep % 10 == 0:
-            print(f"[DEBUG-SPAWN] T={timestep} | Total Spawned: {self.generated_tasks_count}/{self.total_tasks} | Example: {new_tasks[0].pickup} -> {new_tasks[0].delivery}")
+        # if new_tasks and timestep % 10 == 0:
+        #     print(f"[DEBUG-SPAWN] T={timestep} | Total Spawned: {self.generated_tasks_count}/{self.total_tasks} | Example: {new_tasks[0].pickup} -> {new_tasks[0].delivery}")
             
         return new_tasks

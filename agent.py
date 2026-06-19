@@ -13,10 +13,11 @@ class Agent:
         # Metrics for Academic Benchmarking
         self.distance_traveled = 0
         self.tasks_completed = 0
-        self.visited_nodes = {start_loc} # Tracks unique nodes for "Average Space Usage"
+        self.visited_nodes = {start_loc} 
         
         # For True MAPF (Space-Time A*)
         self.planned_path = []
+        self.blocked_timeout = 0  # NEW: CPU Saver
 
     def can_pickup(self):
         """Checks if the agent has room, accounting for tasks it is already on route to get."""
@@ -30,11 +31,11 @@ class Agent:
     def step(self, router, current_time):
         """Executes movement by branching between Ghost Protocol and True MAPF."""
 
-        max_time_horizon = router.env.rows + router.env.cols + 20
         if not self.waypoints:
-            if self.collision_avoidance:
-                for i in range(1, max_time_horizon):
-                    router.reservations[(self.location, current_time + i)] = self.id
+            # OPTION 1: GHOSTING IDLE AGENTS
+            # By intentionally NOT reserving future timesteps when the waypoint list is empty,
+            # this agent "powers down" and removes its collision footprint from the board.
+            # This completely prevents the End-of-Shift Blockade!
             return
 
         target = min(self.waypoints, key=lambda wp: router.distance(self.location, wp))
@@ -55,14 +56,14 @@ class Agent:
                     self.active_deliveries.append(task)
                     self.waypoints.append(task.delivery)
                     self.current_load += 1
-                    self.tasks_completed += 1
+                    # REMOVED: self.tasks_completed += 1 (Do not count pickups as completions!)
                     return
                     
             for task in list(self.active_deliveries):
                 if task.delivery == target:
                     self.active_deliveries.remove(task)
                     self.current_load -= 1
-                    self.tasks_completed += 1
+                    self.tasks_completed += 1 # ONLY count actual deliveries
                     return
 
         # 2. Movement Logic Branching
@@ -79,17 +80,20 @@ class Agent:
                     router.reservations[(self.planned_path[-1], arrival_time)] = self.id
                     router.reservations[(self.planned_path[-1], arrival_time + 1)] = self.id
                 else:
-                    # Path blocked, wait in place
-                    router.reservations[(self.location, current_time + 1)] = self.id
+                    # Path blocked: Wait in place AND set a cooldown so we don't spam A*
+                    self.blocked_timeout = 3
+                    for i in range(1, 5):
+                        router.reservations[(self.location, current_time + i)] = self.id
                     return
                     
             if self.planned_path:
                 next_loc = self.planned_path[0]
                 # Mid-route recalculation: Verify the next step wasn't stolen by an idle agent
-                if router.is_reserved(next_loc, current_time, self.location, self.id):
+                if router.is_reserved(next_loc, current_time + 1, self.location, self.id):
                     self.planned_path = []  # Path invalidated mid-route
                     router.reservations[(self.location, current_time)] = self.id
                     router.reservations[(self.location, current_time + 1)] = self.id  # Halt and reserve current spot
+                    self.blocked_timeout = 2  # Minor CPU cooldown
                     return
                     
                 self.location = self.planned_path.pop(0)
