@@ -1,5 +1,5 @@
 class Agent:
-    def __init__(self, agent_id, start_loc, capacity, collision_avoidance=True):
+    def __init__(self, agent_id, start_loc, capacity, collision_avoidance=False):
         self.id = agent_id
         self.location = start_loc
         self.capacity = capacity
@@ -7,100 +7,99 @@ class Agent:
         self.current_load = 0
         
         self.assigned_tasks = []
+        self.waypoints = []
         self.active_deliveries = []
         
-        # V_i in the paper: The dynamic list of endpoints the agent must visit
-        self.waypoints = [] 
-        
-        # Metrics
+        # Metrics for Academic Benchmarking
         self.distance_traveled = 0
         self.tasks_completed = 0
+        self.visited_nodes = {start_loc} # Tracks unique nodes for "Average Space Usage"
         
-        # TPMC Segment Path
+        # For True MAPF (Space-Time A*)
         self.planned_path = []
 
     def can_pickup(self):
-        """Checks if the agent has room for more items."""
-        return self.current_load + len(self.assigned_tasks) < self.capacity
+        """Checks if the agent has room, accounting for tasks it is already on route to get."""
+        future_load = self.current_load + len(self.assigned_tasks)
+        return future_load < self.capacity
 
     def assign_task(self, task):
-        """When assigned a task, its pickup location is immediately added to the waypoint list."""
         self.assigned_tasks.append(task)
         self.waypoints.append(task.pickup)
 
     def step(self, router, current_time):
-        """Executes the TPMC Segment-by-Segment movement logic."""
-        
-        # 1. IDLE LOGIC: If no waypoints, stop exactly where we are.
-        # (Strict academic rule: no 'Safe Havens', agents simply park in place)
+        """Executes movement by branching between Ghost Protocol and True MAPF."""
+
+        max_time_horizon = router.env.rows + router.env.cols + 20
         if not self.waypoints:
             if self.collision_avoidance:
-                # Reserve our current footprint infinitely into the future to act as an obstacle
-                for i in range(1, 10):
+                for i in range(1, max_time_horizon):
                     router.reservations[(self.location, current_time + i)] = self.id
             return
 
-        # 2. TPMC TARGET SELECTION: Always target the closest waypoint in V_i
         target = min(self.waypoints, key=lambda wp: router.distance(self.location, wp))
 
-        # 3. TASK PROCESSING: Check if we have arrived at our target
+        # 1. Check if we have arrived at our target
         if self.location == target:
             self.waypoints.remove(target)
-            self.planned_path = [] 
+            self.planned_path = [] # Clear any leftover path
             
-            # Reserve the spot while loading/unloading (takes 1 timestep)
+            # If using collisions, reserve the spot while loading/unloading
             if self.collision_avoidance:
                 router.reservations[(self.location, current_time)] = self.id
                 router.reservations[(self.location, current_time + 1)] = self.id
             
-            # Is it a pickup?
             for task in list(self.assigned_tasks):
                 if task.pickup == target:
                     self.assigned_tasks.remove(task)
                     self.active_deliveries.append(task)
-                    # Once picked up, the delivery location is added to the waypoint list V_i
                     self.waypoints.append(task.delivery)
                     self.current_load += 1
-                    return 
+                    self.tasks_completed += 1
+                    return
                     
-            # Is it a delivery?
             for task in list(self.active_deliveries):
                 if task.delivery == target:
                     self.active_deliveries.remove(task)
                     self.current_load -= 1
                     self.tasks_completed += 1
-                    return 
+                    return
 
-        # 4. PATHFINDING & MOVEMENT
+        # 2. Movement Logic Branching
         if self.collision_avoidance:
-            # TRUE MAPF: Space-Time A* Segment Planning
+            # TRUE MAPF: Space-Time A* with path reservations
             if not self.planned_path:
-                self.planned_path = router.space_time_a_star(self.location, target, current_time, self.id)
-                if self.planned_path:
-                    # Lock in the reservations for this segment
+                new_path = router.space_time_a_star(self.location, target, current_time, self.id)
+                if new_path:
+                    self.planned_path = new_path
                     for t_offset, loc in enumerate(self.planned_path):
                         router.reservations[(loc, current_time + t_offset + 1)] = self.id
+                    
+                    arrival_time = current_time + len(self.planned_path)
+                    router.reservations[(self.planned_path[-1], arrival_time)] = self.id
+                    router.reservations[(self.planned_path[-1], arrival_time + 1)] = self.id
                 else:
-                    # Path is completely blocked, wait in place
+                    # Path blocked, wait in place
                     router.reservations[(self.location, current_time + 1)] = self.id
                     return
                     
             if self.planned_path:
                 next_loc = self.planned_path[0]
-                
-                # Dynamic Paranoia Check: Ensure nobody swapped or stole our reserved spot
+                # Mid-route recalculation: Verify the next step wasn't stolen by an idle agent
                 if router.is_reserved(next_loc, current_time, self.location, self.id):
-                    self.planned_path = []
+                    self.planned_path = []  # Path invalidated mid-route
                     router.reservations[(self.location, current_time)] = self.id
-                    router.reservations[(self.location, current_time + 1)] = self.id 
+                    router.reservations[(self.location, current_time + 1)] = self.id  # Halt and reserve current spot
                     return
                     
                 self.location = self.planned_path.pop(0)
                 self.distance_traveled += 1
+                self.visited_nodes.add(self.location)
                 
         else:
-            # GHOST PROTOCOL: Ignore collisions entirely (used for benchmark lower bounds)
+            # GHOST PROTOCOL: Standard A*, no reservations
             path = router.a_star_search(self.location, target)
             if path:
                 self.location = path[0]
                 self.distance_traveled += 1
+                self.visited_nodes.add(self.location)
