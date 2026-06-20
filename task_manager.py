@@ -11,7 +11,6 @@ class TaskManager:
         self.env = env
         self.total_tasks = total_tasks
         
-        # As per ICAART Section 4.1: "introduced at a rate of 50 tasks per timestep"
         self.tasks_per_step = tasks_per_step
         
         self.generated_tasks_count = 0
@@ -19,12 +18,10 @@ class TaskManager:
         self.completed_tasks = 0
 
     def generate_tasks_for_timestep(self, timestep):
-        """Generates a strict batch of tasks per timestep."""
         tasks_to_generate = min(self.tasks_per_step, self.total_tasks - self.generated_tasks_count)
         
         new_tasks = []
         for _ in range(tasks_to_generate):
-            # As per ICAART Section 4.1: "randomly selecting a pickup location... and a delivery location"
             p_loc = random.choice(self.env.pickup_locations)
             d_loc = random.choice(self.env.delivery_locations)
             

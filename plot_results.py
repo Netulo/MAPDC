@@ -5,7 +5,6 @@ def plot_makespan_from_csv(csv_filename="academic_benchmark_results.csv"):
     data = {"D_a2p": [], "C_pd": [], "H_T2A": []}
     x_labels = []
 
-    # Read the CSV
     with open(csv_filename, mode="r") as file:
         reader = csv.DictReader(file)
         for row in reader:
@@ -19,12 +18,11 @@ def plot_makespan_from_csv(csv_filename="academic_benchmark_results.csv"):
             if heuristic in data:
                 data[heuristic].append(makespan)
 
-    # Plot the data
     plt.figure(figsize=(12, 6))
     colors = {"D_a2p": "blue", "C_pd": "orange", "H_T2A": "green"}
     
     for heuristic, makespans in data.items():
-        if makespans: # Only plot if we have data for this heuristic
+        if makespans:
             plt.plot(x_labels, makespans, marker='o', label=heuristic, color=colors[heuristic], linewidth=2)
 
     plt.title("Agent Capacity and Count vs. Makespan", fontsize=14)
