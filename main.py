@@ -2,15 +2,15 @@ import time
 import random
 import csv
 import multiprocessing
+import os
 
 # CRITICAL FOR HEADLESS & MULTIPROCESSING: Force Matplotlib to use a non-GUI backend
-# This prevents GUI thread crashes and bypasses rendering overhead completely.
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 import numpy as np
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, wait
 
 from environment import SortationEnvironment
 from agent import Agent
@@ -24,6 +24,7 @@ from utils import generate_route_heatmaps, generate_academic_charts
 # ==========================================
 RUN_MODE = "benchmark"  # Options: "visual", "benchmark"
 RANDOM_SEED = 42
+OUTPUT_DIR = "benchmark_results"  # Folder where all CSVs and Graphs will be saved
 
 # --- Environment Settings ---
 GRID_ROWS = 37
@@ -41,7 +42,7 @@ BENCHMARK_TOTAL_TASKS = 500    # Tip: Set to 5000 for your final overnight run
 BENCHMARK_TASK_FREQ = 50
 BENCHMARK_AGENT_COUNTS = [10, 20, 30]
 BENCHMARK_CAPACITIES = [5, 10, 15, 20, 30]
-BENCHMARK_MAX_CORES = None     # Set to an int (e.g., 4) to limit CPU usage, or None to use all available cores
+BENCHMARK_MAX_CORES = None     # Set to an int to limit CPU usage, or None to use all available cores
 
 # --- ACADEMIC GRAPH TRACKING (Matches the paper) ---
 TRACK_AGENT_COUNT = 30
@@ -49,7 +50,6 @@ TRACK_CAPACITY = 30
 
 def run_visual_mode():
     """Runs the mock board with real-time Matplotlib visualization."""
-    # Temporarily restore interactive backend for Visual Mode only
     matplotlib.use('TkAgg') 
     
     print("--- Initializing VISUAL MODE ---")
@@ -83,11 +83,14 @@ def run_visual_mode():
         visualizer.render(timestep)
 
     print("Visual Run Complete.")
-    visualizer.save_final_routes("phase_2_trajectories.png")
+    
+    actual_output_dir = os.path.join(OUTPUT_DIR, f"visual_tasks_{VISUAL_TOTAL_TASKS}_seed_{RANDOM_SEED}")
+    os.makedirs(actual_output_dir, exist_ok=True)
+    visualizer.save_final_routes(os.path.join(actual_output_dir, "phase_2_trajectories.png"))
     plt.ioff()
     plt.show()
 
-def run_headless_simulation(env_rows, env_cols, num_agents, agent_cap, total_tasks, task_freq, heuristic_name, collision_avoidance=True, save_heatmaps=False):
+def run_headless_simulation(env_rows, env_cols, num_agents, agent_cap, total_tasks, task_freq, heuristic_name, collision_avoidance=True, save_heatmaps=False, status_dict=None, task_name=None, output_dir="."):
     """Runs a fast, headless simulation and extracts metrics precisely as defined in ICAART."""
     random.seed(RANDOM_SEED) 
     env = SortationEnvironment(rows=env_rows, cols=env_cols)
@@ -100,7 +103,14 @@ def run_headless_simulation(env_rows, env_cols, num_agents, agent_cap, total_tas
     start_time = time.time()
     timeseries = {'throughput': [], 'capacity': []}
     
+    # DYNAMIC TIMEOUT: Scale the timeout based on task volume.
+    # Prevents "Route Thrashing" from keeping the CPU hostage all night.
+    MAX_ALLOWED_TIMESTEPS = total_tasks * 6 
+    
     while sum(a.tasks_completed for a in agents) < total_tasks:
+        if timestep >= MAX_ALLOWED_TIMESTEPS:
+            break
+            
         timestep += 1
         
         prev_completed = sum(a.tasks_completed for a in agents)
@@ -124,9 +134,12 @@ def run_headless_simulation(env_rows, env_cols, num_agents, agent_cap, total_tas
             timeseries['throughput'].append(curr_completed - prev_completed)
             timeseries['capacity'].append(sum(a.current_load for a in agents) / num_agents)
             
-        # NOTE: Terminal printing is intentionally bypassed here. 
-        # Printing during multiprocess maps causes console corruption.
-        # Progress is handled by the executor in the main block.
+        # Broadcast live timestep updates to the Dashboard
+        if status_dict is not None and task_name is not None and timestep % 50 == 0:
+            state = status_dict[task_name]
+            state['timestep'] = timestep
+            state['progress'] = f"{curr_completed}/{total_tasks}"
+            status_dict[task_name] = state
 
     end_time = time.time()
     
@@ -135,40 +148,41 @@ def run_headless_simulation(env_rows, env_cols, num_agents, agent_cap, total_tas
     avg_space_usage = sum(len(a.visited_nodes) / total_navigable_nodes for a in agents) / num_agents
     
     if save_heatmaps:
-        generate_route_heatmaps(env, agents, heuristic_name, selected_agent_ids=[6, 16])
+        generate_route_heatmaps(env, agents, heuristic_name, selected_agent_ids=[6, 16], output_dir=output_dir)
     
     return {
         "Makespan": timestep,
         "Avg Path Length": round(avg_path_length, 1),
         "Avg Space Usage": round(avg_space_usage, 2),
         "Compute Time (s)": round(end_time - start_time, 1),
-        "Timeseries": timeseries
+        "Timeseries": timeseries,
+        "Timeout_Hit": (timestep >= MAX_ALLOWED_TIMESTEPS)
     }
 
 def _simulation_worker(params):
-    """
-    Isolated worker function for multiprocessing. 
-    1 Core = 1 Full Simulation Run. No GIL bottleneck.
-    """
-    env_rows, env_cols, num_agents, cap, test_tasks, task_freq, h_func, h_name, ts_agents, ts_cap = params
+    """Isolated worker function for multiprocessing."""
+    env_rows, env_cols, num_agents, cap, test_tasks, task_freq, h_func, h_name, ts_agents, ts_cap, status_dict, task_name, output_dir = params
+    
+    # Broadcast to dashboard that this core has started working
+    state = status_dict[task_name]
+    state['status'] = 'RUNNING'
+    state['start_time'] = time.time()
+    status_dict[task_name] = state
+    
     save_heatmaps = (num_agents == ts_agents and cap == ts_cap)
+    res = run_headless_simulation(env_rows, env_cols, num_agents, cap, test_tasks, task_freq, h_func, True, save_heatmaps, status_dict, task_name, output_dir)
     
-    res = run_headless_simulation(env_rows, env_cols, num_agents, cap, test_tasks, task_freq, h_func, True, save_heatmaps)
-    
-    # Return context variables along with result dictionary so the main thread knows who finished
-    return num_agents, cap, h_name, res
+    return num_agents, cap, h_name, res, task_name
 
 def main():
     if RUN_MODE == "visual":
         run_visual_mode()
     elif RUN_MODE == "benchmark":
-        print("============================================================================")
-        print(" ICAART 2026 MAPDC FULL BENCHMARKING SUITE (MULTIPROCESSING ENABLED) ")
-        print("============================================================================")
+        system_cores = multiprocessing.cpu_count()
+        cores = min(system_cores, BENCHMARK_MAX_CORES) if BENCHMARK_MAX_CORES else system_cores
         
         agent_counts = BENCHMARK_AGENT_COUNTS
         capacities = BENCHMARK_CAPACITIES
-        
         test_tasks = BENCHMARK_TOTAL_TASKS 
         task_freq = BENCHMARK_TASK_FREQ
         ts_agents = TRACK_AGENT_COUNT 
@@ -181,25 +195,44 @@ def main():
             ("Cost_Based_CB", "CB")
         ]
         
-        csv_filename = "academic_benchmark_results.csv"
+        # Ensure output directory exists and is unique to the run parameters
+        actual_output_dir = os.path.join(OUTPUT_DIR, f"tasks_{test_tasks}_seed_{RANDOM_SEED}")
+        os.makedirs(actual_output_dir, exist_ok=True)
+        csv_filename = os.path.join(actual_output_dir, "academic_benchmark_results.csv")
+        
         paper_timeseries_data = {h_name: {'throughput': [], 'capacity': []} for _, h_name in heuristics}
         
-        # Package all combinations into independent task arguments
+        # Setup Shared Memory for the Live Dashboard
+        manager = multiprocessing.Manager()
+        status_dict = manager.dict()
+        
         tasks = []
         for num_agents in agent_counts:
             for cap in capacities:
                 for h_func, h_name in heuristics:
-                    tasks.append((GRID_ROWS, GRID_COLS, num_agents, cap, test_tasks, task_freq, h_func, h_name, ts_agents, ts_cap))
+                    task_name = f"{h_name}({num_agents}A/C{cap})"
+                    status_dict[task_name] = {
+                        'status': 'QUEUED', 
+                        'start_time': None, 
+                        'timestep': 0, 
+                        'progress': f"0/{test_tasks}"
+                    }
+                    tasks.append((GRID_ROWS, GRID_COLS, num_agents, cap, test_tasks, task_freq, h_func, h_name, ts_agents, ts_cap, status_dict, task_name, actual_output_dir))
+        
+        # LONG-JOB-FIRST SCHEDULING
+        def estimate_complexity(t):
+            num_ag = t[2]
+            cp = t[3]
+            h_name = t[7]
+            h_weight = 1000 if h_name == "Da2p" else 0 
+            return h_weight + (num_ag * 10) + cp
+            
+        tasks.sort(key=estimate_complexity, reverse=True)
         
         total_scenarios = len(tasks)
         current_scenario = 0
-        
-        system_cores = multiprocessing.cpu_count()
-        cores = min(system_cores, BENCHMARK_MAX_CORES) if BENCHMARK_MAX_CORES else system_cores
-        
-        print(f"Generating data for {total_scenarios} distinct scenarios.")
-        print(f"Bypassing GIL: Booting ProcessPoolExecutor across {cores} CPU cores...")
-        print(f"Results will be written live to '{csv_filename}'.\n")
+        completed_history = []
+        deadlocked_history = []
         
         overall_start_time = time.time()
         
@@ -207,50 +240,138 @@ def main():
             writer = csv.writer(file)
             writer.writerow(["Agents", "Capacity", "Heuristic", "Tasks", "Makespan", "Avg Path Length", "Avg Space Usage", "Compute Time (s)"])
             
-            # Ignite the Process Pool
             with ProcessPoolExecutor(max_workers=cores) as executor:
-                futures = [executor.submit(_simulation_worker, task) for task in tasks]
+                # Submit all tasks. Dictionary maps future -> task_name
+                futures = {executor.submit(_simulation_worker, task): task[-1] for task in tasks}
                 
-                # As each core finishes a simulation, parse the results asynchronously
-                for future in as_completed(futures):
-                    num_agents, cap, h_name, res = future.result()
+                # Dynamic Dashboard Loop
+                while futures:
+                    # Wait up to 1 second for any task to finish. If none do, it just refreshes the UI.
+                    done, _ = wait(futures.keys(), timeout=1.0)
                     
-                    if res.get("Timeseries") and (num_agents == ts_agents and cap == ts_cap):
-                        paper_timeseries_data[h_name] = res["Timeseries"]
+                    for future in done:
+                        num_agents, cap, h_name, res, task_name = future.result()
+                        
+                        writer.writerow([
+                            num_agents, cap, h_name, test_tasks,
+                            res["Makespan"], res["Avg Path Length"], 
+                            res["Avg Space Usage"], res["Compute Time (s)"]
+                        ])
+                        file.flush()
+                        
+                        if res.get("Timeseries") and (num_agents == ts_agents and cap == ts_cap):
+                            paper_timeseries_data[h_name] = res["Timeseries"]
+                        
+                        # Update Shared Dict
+                        state = status_dict[task_name]
+                        state['status'] = 'COMPLETED'
+                        status_dict[task_name] = state
+                        
+                        # Route completed vs deadlocked
+                        if res.get('Timeout_Hit'):
+                            deadlocked_history.append((task_name, res))
+                        else:
+                            completed_history.append((task_name, res))
+                        
+                        del futures[future]
+                        current_scenario += 1
+                        
+                    # ==========================================
+                    # RENDER INVERTED LIVE DASHBOARD
+                    # ==========================================
+                    os.system('cls' if os.name == 'nt' else 'clear')
                     
-                    writer.writerow([
-                        num_agents, cap, h_name, test_tasks,
-                        res["Makespan"], res["Avg Path Length"], 
-                        res["Avg Space Usage"], res["Compute Time (s)"]
-                    ])
-                    file.flush() # Force write to disk immediately so partial data is safe
+                    # Gather state variables
+                    running_count = 0
+                    running_lines = []
+                    queued_names = []
                     
-                    current_scenario += 1
+                    for t_name, info in status_dict.items():
+                        if info['status'] == 'RUNNING':
+                            running_count += 1
+                            elapsed = time.time() - info['start_time']
+                            curr_str, tot_str = info['progress'].split('/')
+                            curr, tot = int(curr_str), int(tot_str)
+                            percent = (curr / tot) * 100 if tot > 0 else 0
+                            bar_len = 20
+                            filled = int(bar_len * curr // tot) if tot > 0 else 0
+                            bar = '█' * filled + '-' * (bar_len - filled)
+                            running_lines.append(f"  > {t_name:<18} | {elapsed:>6.1f}s | Timestep: {info['timestep']:<5} | |{bar}| {info['progress']} ({percent:5.1f}%)")
+                        elif info['status'] == 'QUEUED':
+                            queued_names.append(t_name)
+                    
+                    print("============================================================================")
+                    
+                    # 1. DEADLOCKED SCENARIOS (Top Priority Visibility)
+                    if deadlocked_history:
+                        print(f"[ ⚠️ DEADLOCKED SCENARIOS ] ({len(deadlocked_history)} total)")
+                        recent_deadlocks = deadlocked_history[-10:] # Truncate if there are many
+                        if len(deadlocked_history) > 10:
+                            print(f"  ... and {len(deadlocked_history) - 10} older deadlocks")
+                        for r_name, r_res in recent_deadlocks:
+                            ms = r_res['Makespan']
+                            print(f"  ❌ {r_name:<18} | Aborted after: {r_res['Compute Time (s)']:>6.1f}s | Timeout Steps: {ms}")
+                        print() # Blank line for spacing
+                    
+                    # 2. COMPLETED SCENARIOS
+                    print(f"[ ✓ COMPLETED SCENARIOS ] ({len(completed_history)} total)")
+                    if completed_history:
+                        recent_completed = completed_history[-8:] # Keep the window fitting tightly
+                        if len(completed_history) > 8:
+                            print(f"  ... and {len(completed_history) - 8} older scenarios")
+                        for r_name, r_res in recent_completed:
+                            ms = r_res['Makespan']
+                            print(f"  ✓ {r_name:<18} | Computed in: {r_res['Compute Time (s)']:>6.1f}s | Makespan: {ms}")
+                    else:
+                        print("  (None)")
+                        
+                    # 3. QUEUED SCENARIOS (Middle-Top)
+                    print(f"\n[ WAITING IN QUEUE ] ({len(queued_names)} remaining)")
+                    if queued_names:
+                        display_queued = queued_names[:8]
+                        queue_str = ", ".join(display_queued)
+                        if len(queued_names) > 8:
+                            queue_str += f", ... and {len(queued_names) - 8} more"
+                        print("  " + queue_str)
+                    else:
+                        print("  (Queue Empty)")
+                        
+                    # 4. RUNNING SCENARIOS (Middle-Bottom)
+                    print(f"\n[ RUNNING SCENARIOS ] ({running_count} active)")
+                    if running_lines:
+                        for line in running_lines:
+                            print(line)
+                    else:
+                        print("  (None)")
+                        
+                    # 5. OVERALL PROGRESS & DASHBOARD HEADER (Anchored at the bottom)
+                    current_elapsed = time.time() - overall_start_time
+                    mins, secs = divmod(current_elapsed, 60)
                     overall_percent = (current_scenario / total_scenarios) * 100
-                    bar_len = 40
-                    filled = int(bar_len * current_scenario // total_scenarios)
-                    bar = '█' * filled + '-' * (bar_len - filled)
                     
-                    # Live tracking line matching the async callbacks
-                    print(f"\r[PROGRESS: |{bar}| {current_scenario}/{total_scenarios} ({overall_percent:.1f}%)] | Last Finished: {h_name}({num_agents}A/C{cap}) in {res['Compute Time (s)']}s", end="", flush=True)
+                    print("\n============================================================================")
+                    print(f" MAPDC BENCHMARK DASHBOARD  |  Using {cores} Cores  |  Target Tasks: {test_tasks}")
+                    print(f" Elapsed Time: {int(mins)}m {secs:04.1f}s  |  Overall Progress: {current_scenario}/{total_scenarios} ({overall_percent:.1f}%)")
+                    
+                    overall_bar_len = 74
+                    overall_filled = int(overall_bar_len * current_scenario // total_scenarios)
+                    overall_bar = '█' * overall_filled + '-' * (overall_bar_len - overall_filled)
+                    print(f" [{overall_bar}]")
+                    print("============================================================================")
 
-        print() # Drop a line below the progress bar
-        
         overall_end_time = time.time()
         total_seconds = overall_end_time - overall_start_time
         mins, secs = divmod(total_seconds, 60)
         
-        print("\n============================================================================")
-        print(f" BENCHMARK COMPLETE! Full data saved to '{csv_filename}'")
+        print(f"\n BENCHMARK COMPLETE! Full data saved to '{actual_output_dir}' directory.")
         print(f" TOTAL GRAND ELAPSED TIME: {int(mins)} minutes and {secs:.1f} seconds")
         print("============================================================================")
         
-        generate_academic_charts(csv_filename, paper_timeseries_data, test_tasks, task_freq, ts_agents, ts_cap)
+        generate_academic_charts(csv_filename, paper_timeseries_data, test_tasks, task_freq, ts_agents, ts_cap, actual_output_dir)
         
     else:
         print("Invalid RUN_MODE selected.")
 
 if __name__ == "__main__":
-    # Standard safeguard for multiprocessing on Windows systems
     multiprocessing.freeze_support()
     main()

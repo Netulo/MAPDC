@@ -223,23 +223,31 @@ class Router:
         return path
 
     def space_time_a_star(self, start_loc, goal_loc, start_time, agent_id):
-        """
-        True MAPF 3D A*. Uses (location, time) caching.
-        Includes a 'Wait in Place' move (dx=0, dy=0) for temporal queuing.
-        """
-        if start_loc == goal_loc: return []
-        
+        """A* that searches through X, Y, and Time, allowing for 'Wait' actions."""
+        if start_loc == goal_loc:
+            return []
+
+        # Frontier stores: (priority, current_loc, current_time)
         frontier = []
+        import heapq
         heapq.heappush(frontier, (0, start_loc, start_time))
+        
+        # Track where we came from, including time: (loc, time) -> (prev_loc, prev_time)
         came_from = {(start_loc, start_time): None}
         cost_so_far = {(start_loc, start_time): 0}
         
-        # DYNAMIC DEPTH LIMIT: Search exact distance + 40 steps for queuing.
-        # Prevents A* from exploding into 1,000,000+ states when a corridor is blocked!
-        base_dist = self.distance(start_loc, goal_loc)
-        max_time_depth = start_time + base_dist + 40 
+        max_time_depth = start_time + 400  # Prevent infinite loops if completely boxed in
+        
+        # ACADEMIC OPTIMIZATION: Expansion Limit
+        # Prevents the CPU from melting during massive 30-agent traffic jams
+        max_expansions = 2000
+        expansions = 0
 
         while frontier:
+            expansions += 1
+            if expansions > max_expansions:
+                return []  # Traffic is too heavy to compute a detour; fail gracefully and wait in place
+                
             _, current, t = heapq.heappop(frontier)
             
             if current == goal_loc:
