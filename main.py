@@ -38,11 +38,11 @@ VISUAL_AGENT_CAPACITY = 5
 VISUAL_MAX_TIMESTEPS = 400
 
 # --- BENCHMARK MODE SETTINGS ---
-BENCHMARK_TOTAL_TASKS = 500    # Tip: Set to 5000 for your final overnight run
+BENCHMARK_TOTAL_TASKS = 5000    # Tip: Set to 5000 for your final overnight run
 BENCHMARK_TASK_FREQ = 50
 BENCHMARK_AGENT_COUNTS = [10, 20, 30]
 BENCHMARK_CAPACITIES = [5, 10, 15, 20, 30]
-BENCHMARK_MAX_CORES = None     # Set to an int to limit CPU usage, or None to use all available cores
+BENCHMARK_MAX_CORES = 7     # Set to an int to limit CPU usage, or None to use all available cores
 
 # --- ACADEMIC GRAPH TRACKING (Matches the paper) ---
 TRACK_AGENT_COUNT = 30
